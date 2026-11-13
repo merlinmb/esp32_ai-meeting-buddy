@@ -1218,6 +1218,7 @@ function renderTable() {
         <td class="actions">
           <div class="actions-row">
             <button class="icon-btn table-icon-btn" title="Play back the original recording" onclick="event.stopPropagation(); playAudio(${m.id}, '${escapeAttr(meetingTitle(m.id, m.meeting_name))}')"><i class="fa-solid fa-play"></i></button>
+            <button class="icon-btn table-icon-btn" title="Download the original recording (WAV)" onclick="event.stopPropagation(); window.location.href = '/api/meetings/${m.id}/audio?download=1'"><i class="fa-solid fa-download"></i></button>
             <button class="icon-btn table-icon-btn" ${canRetry ? "" : "disabled"} title="View raw transcript (Whisper output)" onclick="event.stopPropagation(); viewRawTranscript(${m.id}, '${escapeAttr(m.meeting_name)}')"><i class="fa-solid fa-microphone-lines"></i></button>
             ${m.archived
               ? `<button class="icon-btn table-icon-btn" title="Restore from archive" onclick="event.stopPropagation(); unarchiveMeeting(${m.id})"><i class="fa-solid fa-box-open"></i></button>`

@@ -1221,6 +1221,9 @@ def get_audio(meeting_id):
         abort(404)
     # conditional=True lets the browser's <audio> element seek via HTTP Range
     # requests instead of downloading the whole WAV before playback can start.
+    if request.args.get("download"):
+        return send_file(path, mimetype="audio/wav", conditional=True, as_attachment=True,
+                         download_name=f"{safe_filename(display_title(meeting))}.wav")
     return send_file(path, mimetype="audio/wav", conditional=True)
 
 
