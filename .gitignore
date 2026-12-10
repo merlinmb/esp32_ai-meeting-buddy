@@ -15,3 +15,4 @@ mcp-server/.env
 *.log
 *.bak
 *.orig
+m5sticks3/src/config.h
