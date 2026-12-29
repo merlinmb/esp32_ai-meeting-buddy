@@ -40,6 +40,7 @@ If you use this instead of the Docker deployment, update the firmware's `UPLOAD_
 - `FLASK_SECRET_KEY` - required. Signs session cookies. Generate the same way as `UPLOAD_TOKEN`.
 - `BEHIND_HTTPS_PROXY` - set to `true` once this is deployed behind a reverse proxy that terminates HTTPS (nginx, Caddy, Cloudflare Tunnel, etc.). Makes session cookies HTTPS-only, enables HSTS, and switches the app to a production WSGI server (waitress) instead of Flask's dev server. Leave `false` for local `http://` testing.
 - `WHISPER_MODEL` - `small` is a good default; use `base` if transcription is too slow, `medium`/`large-v3` for better accuracy if the machine (savage.local) has the CPU/RAM or a GPU for it.
+- `STT_DEVICE` / `STT_MODEL` / `STT_COMPUTE_TYPE` / `STT_LANGUAGE` - voice commands (`POST /api/stt`: raw 16 kHz mono 16-bit PCM in, `{"text", "ms"}` out, same `X-Upload-Token`). They use a separate model that stays loaded and skip the job queue. `cuda` with `small` takes about 0.5 s for a 10 s command on an RTX 3050 and 450 MB of VRAM. Empty `STT_DEVICE` (the default) turns it off. `GET /api/stt` needs no token and says whether the model is ready.
 - Email settings only if you want transcripts emailed rather than (or in addition to) saved.
 
 ## Exposing this publicly

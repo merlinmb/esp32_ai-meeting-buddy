@@ -41,6 +41,7 @@ from datetime import datetime
 from email.mime.text import MIMEText
 from pathlib import Path
 
+import numpy as np
 from dotenv import load_dotenv
 from docx import Document
 from docx.shared import Pt
@@ -70,6 +71,12 @@ OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "./transcripts"))
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE") or ("int8" if WHISPER_DEVICE == "cpu" else "float16")
+# Voice commands (POST /api/stt) use a Whisper model of their own, outside the
+# job queue. Empty STT_DEVICE turns the endpoint off.
+STT_DEVICE = os.environ.get("STT_DEVICE", "").strip()
+STT_MODEL = os.environ.get("STT_MODEL", "").strip() or "small"
+STT_COMPUTE_TYPE = os.environ.get("STT_COMPUTE_TYPE", "").strip() or ("int8" if STT_DEVICE == "cpu" else "int8_float16")
+STT_LANGUAGE = os.environ.get("STT_LANGUAGE", "en").strip() or None  # empty: detect it
 BEHIND_HTTPS_PROXY = os.environ.get("BEHIND_HTTPS_PROXY", "false").lower() == "true"
 
 ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "")
@@ -1894,6 +1901,67 @@ def trigger_digest():
         return jsonify({"error": str(e)}), 500
 
 
+# ---------------------------------------------------------------------------
+# Voice commands. A meeting can keep the job queue busy for minutes, so these
+# bypass it: a separate small model, loaded at startup and kept in memory
+# (about 450 MB of VRAM for "small" int8_float16), one utterance at a time.
+# ---------------------------------------------------------------------------
+
+STT_SAMPLE_RATE = 16000
+STT_MAX_SECONDS = 60
+_stt_model = None
+_stt_lock = threading.Lock()
+
+
+def load_stt_model():
+    global _stt_model
+    from faster_whisper import WhisperModel
+    try:
+        start = time.monotonic()
+        model = WhisperModel(STT_MODEL, device=STT_DEVICE, compute_type=STT_COMPUTE_TYPE)
+        # The first run on a GPU is over a second slower: do it now, not on the first command.
+        list(model.transcribe(np.zeros(STT_SAMPLE_RATE, dtype=np.float32), language="en")[0])
+        _stt_model = model
+        logging.info(f"Voice commands ready: '{STT_MODEL}' on {STT_DEVICE} ({STT_COMPUTE_TYPE}), "
+                     f"loaded in {time.monotonic() - start:.1f}s")
+    except Exception as e:
+        logging.error(f"Voice commands are off: could not load '{STT_MODEL}' on {STT_DEVICE}: {e}")
+
+
+@app.route("/api/stt", methods=["GET"])
+def stt_ready():
+    """Lets a device check for this server before it sends its token or audio,
+    so it needs no token itself."""
+    return jsonify({"service": "meeting-buddy-stt", "ready": _stt_model is not None})
+
+
+@app.route("/api/stt", methods=["POST"])
+@upload_token_required
+def stt():
+    """Body: raw 16 kHz mono 16-bit little-endian PCM. The device sends it
+    chunked while the user is still talking; waitress collects the chunks and
+    calls this once the last one is in."""
+    if _stt_model is None:
+        return jsonify({"error": "speech-to-text is not available"}), 503
+    pcm = request.get_data(cache=False)
+    if not pcm or len(pcm) % 2 or len(pcm) > STT_MAX_SECONDS * STT_SAMPLE_RATE * 2:
+        return jsonify({"error": f"expected 16-bit PCM, up to {STT_MAX_SECONDS} s"}), 400
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    start = time.monotonic()
+    try:
+        with _stt_lock:
+            # vad_filter: on silence Whisper otherwise invents text such as "Thank you."
+            segments, _ = _stt_model.transcribe(audio, beam_size=5, language=STT_LANGUAGE, vad_filter=True,
+                                                condition_on_previous_text=False, without_timestamps=True)
+            text = " ".join(seg.text.strip() for seg in segments)
+    except Exception as e:  # e.g. CUDA out of memory: the device falls back to its own engine
+        logging.error(f"Voice command failed: {e}")
+        return jsonify({"error": "speech-to-text failed"}), 503
+    ms = int((time.monotonic() - start) * 1000)
+    logging.info(f"Voice command: {len(audio) / STT_SAMPLE_RATE:.1f}s audio -> {len(text)} chars in {ms} ms")
+    return jsonify({"text": text, "ms": ms})
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"}), 200
@@ -1906,6 +1974,9 @@ if __name__ == "__main__":
     if "--digest" in sys.argv:
         result = run_digest()
         sys.exit(0 if result["status"] in ("ok", "skipped") else 1)
+
+    if STT_DEVICE:
+        threading.Thread(target=load_stt_model, daemon=True).start()
 
     logging.info(f"AI Meeting Buddy receiver listening on port {UPLOAD_PORT}")
     logging.info(f"Transcripts will be saved to: {OUTPUT_DIR.resolve()}")
